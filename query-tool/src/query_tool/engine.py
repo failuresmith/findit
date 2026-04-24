@@ -7,6 +7,8 @@ from .logger import log_event
 
 INTENT_EXTRACTION_PROMPT = """
 Analyze the user prompt and extract search intents for Linux CLI tools (fd, rg, plocate, find, locate).
+You MUST be accurate. If the user says 'js', extension is 'js'. If the user says '24 hours', modified_time is '24 hours'.
+
 Return a JSON object matching this structure:
 {
   "tool": "fd" | "rg" | "plocate" | "find" | "locate",
@@ -25,22 +27,24 @@ Return a JSON object matching this structure:
 }
 
 Valid intents for the "intents" list are:
-extension, modified_time, exclude_path, hidden_files, ignored_files, file_type, depth, size, case_sensitivity, context
+extension, modified_time, exclude_path, hidden_files, ignored_files, file_type, depth, size, case_sensitivity, search_pattern
 
-Example:
+Few-shot examples:
 Prompt: "find all javascript files changed in the last 24 hours excluding node_modules"
-Output:
-{
-  "tool": "fd",
-  "extension": "js",
-  "modified_time": "24 hours",
-  "exclude_path": ["node_modules"],
-  "intents": ["extension", "modified_time", "exclude_path"]
-}
+Output: {"tool": "fd", "extension": "js", "modified_time": "24 hours", "exclude_path": ["node_modules"], "intents": ["extension", "modified_time", "exclude_path"]}
+
+Prompt: "search for the word 'TODO' in all python files"
+Output: {"tool": "rg", "extension": "py", "search_pattern": "TODO", "intents": ["extension", "search_pattern"]}
+
+Prompt: "find large files bigger than 100MB"
+Output: {"tool": "fd", "size": "100MB", "intents": ["size"]}
 """
 
 COMMAND_GENERATION_PROMPT = """
 You are a Linux CLI expert. Generate a command based on the extracted intent and the provided man page context.
+STRICTLY use the values from the User Intent. If intent says extension is 'js', use 'js', NOT 'py'.
+STRICTLY use the man page context to find the correct flags.
+
 ONLY return a JSON object:
 {{
   "command": "the full command to execute",
@@ -84,7 +88,7 @@ class QueryEngine:
             raise ValueError(f"Failed to parse intent: {e}\nResponse: {response}")
 
     async def generate_command(self, prompt: str, intent: UserIntent) -> CommandResult:
-        context = get_context_for_intents(intent.tool, intent.intents)
+        context = get_context_for_intents(intent.tool, intent.intents, user_prompt=prompt)
 
         if self.verbose:
             log_event("command_generation_start", {
@@ -107,6 +111,17 @@ class QueryEngine:
             json_str = response[start:end]
             data = json.loads(json_str)
             result = CommandResult(**data)
+
+            # Simple validation: ensure the command starts with the right tool or its alias
+            cmd_start = result.command.split()[0]
+            expected_tools = [intent.tool]
+            if intent.tool == "fd": expected_tools.append("fdfind")
+            if intent.tool == "plocate": expected_tools.append("locate")
+
+            # If the tool doesn't match, we might want to fix it or at least log it
+            if not any(t in cmd_start for t in expected_tools):
+                if self.verbose:
+                    log_event("command_generation_validation_warning", {"expected": intent.tool, "got": cmd_start})
 
             if self.verbose:
                 log_event("command_generation_success", {"result": result.model_dump()})

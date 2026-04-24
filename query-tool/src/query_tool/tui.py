@@ -107,6 +107,9 @@ class QueryTUI(App):
                         subprocess.run(['xdg-open', path], check=False)
                     elif os.name == 'nt':
                         os.startfile(path)
+                    else:
+                        # Fallback for macOS and others
+                        subprocess.run(['open', path], check=False)
                 except Exception as e:
                     self.notify(f"Could not open: {e}")
 

@@ -1,7 +1,8 @@
 import os
 import subprocess
+import re
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 CONFIG_DIR = Path.home() / ".config" / "query-tool"
 MAN_CACHE_DIR = CONFIG_DIR / "man_pages"
@@ -24,9 +25,16 @@ INTENT_TO_RG_TERMS = {
     "ignored_files": ["--no-ignore", "--unrestricted"],
     "case_sensitivity": ["-i", "--ignore-case", "-s", "--case-sensitive", "-S", "--smart-case"],
     "context": ["-C", "--context", "-B", "--before-context", "-A", "--after-context"],
+    "search_pattern": ["regexp", "pattern"],
 }
 
-# Simplified for find/locate as they are fallback
+INTENT_TO_PLOCATE_TERMS = {
+    "name_pattern": ["--regexp", "-r", "--basename", "-b"],
+    "case_sensitivity": ["--ignore-case", "-i"],
+    "count": ["--count", "-c"],
+    "limit": ["--limit", "-l"],
+}
+
 INTENT_TO_FIND_TERMS = {
     "name": ["-name", "-iname"],
     "file_type": ["-type"],
@@ -42,38 +50,37 @@ def ensure_man_cache(tool: str):
     cache_path = get_man_path(tool)
     if not cache_path.exists():
         try:
-            # Handle fdfind specifically as it is often aliased or renamed
             cmd_tool = tool
             if tool == "fd":
                 if subprocess.run(["which", "fdfind"], capture_output=True).returncode == 0:
                     cmd_tool = "fdfind"
 
-            # Using MANWIDTH=120 to get consistent layout
             env = os.environ.copy()
             env["MANWIDTH"] = "120"
             result = subprocess.run(["man", cmd_tool], env=env, capture_output=True, text=True)
             if result.returncode == 0:
-                # Use col -bx to clean up backspaces and other formatting
                 clean_process = subprocess.run(["col", "-bx"], input=result.stdout, capture_output=True, text=True)
                 cache_path.write_text(clean_process.stdout)
             else:
-                # If man fails, maybe it's not installed or no man page
                 cache_path.write_text("")
         except Exception:
             cache_path.write_text("")
 
-def get_context_for_intents(tool: str, intents: List[str]) -> str:
+def get_context_for_intents(tool: str, intents: List[str], user_prompt: Optional[str] = None) -> str:
     ensure_man_cache(tool)
     cache_path = get_man_path(tool)
     if not cache_path.exists() or cache_path.stat().st_size == 0:
         return ""
 
+    # Pass 1: Intent -> known flags
     terms = set()
     mapping = {}
-    if tool == "fd" or tool == "fdfind":
+    if tool in ["fd", "fdfind"]:
         mapping = INTENT_TO_FD_TERMS
     elif tool == "rg":
         mapping = INTENT_TO_RG_TERMS
+    elif tool in ["plocate", "locate"]:
+        mapping = INTENT_TO_PLOCATE_TERMS
     elif tool == "find":
         mapping = INTENT_TO_FIND_TERMS
 
@@ -81,25 +88,26 @@ def get_context_for_intents(tool: str, intents: List[str]) -> str:
         if intent in mapping:
             terms.update(mapping[intent])
 
-    if not terms:
-        return ""
+    # Pass 2: User words -> fallback terms
+    if user_prompt:
+        # Extract potential keywords from prompt (simple split and filter)
+        words = re.findall(r'\w+', user_prompt.lower())
+        stop_words = {"find", "all", "the", "in", "with", "all", "of", "search", "for"}
+        keywords = [w for w in words if w not in stop_words and len(w) > 3]
+        # Add a few general fallback terms to keywords to ensure we get something
+        keywords.extend(["modified", "changed", "exclude", "extension", "directory", "file", "size"])
+        terms.update(keywords)
 
-    # Use rg to extract sections
-    pattern = "|".join(terms)
+    if not terms:
+        terms = {"options", "usage", "examples"}
+
+    pattern = "|".join(re.escape(t) for t in terms)
     try:
-        # rg -n -C 4 -- 'pattern' cache_path
         result = subprocess.run(
-            ["rg", "-C", "4", "--", pattern, str(cache_path)],
+            ["rg", "-i", "-C", "5", "--", pattern, str(cache_path)],
             capture_output=True,
             text=True
         )
         return result.stdout
     except Exception:
         return ""
-
-def get_full_context(tool: str) -> str:
-    ensure_man_cache(tool)
-    cache_path = get_man_path(tool)
-    if cache_path.exists():
-        return cache_path.read_text()
-    return ""
