@@ -3,6 +3,7 @@ from typing import Optional
 from .providers import Provider
 from .models import UserIntent, CommandResult
 from .context import get_context_for_intents
+from .logger import log_event
 
 INTENT_EXTRACTION_PROMPT = """
 Analyze the user prompt and extract search intents for Linux CLI tools (fd, rg, plocate, find, locate).
@@ -54,34 +55,63 @@ User Intent:
 """
 
 class QueryEngine:
-    def __init__(self, provider: Provider):
+    def __init__(self, provider: Provider, verbose: bool = False):
         self.provider = provider
+        self.verbose = verbose
 
     async def extract_intent(self, prompt: str) -> UserIntent:
+        if self.verbose:
+            log_event("intent_extraction_start", {"prompt": prompt})
+
         response = await self.provider.complete(prompt, system_prompt=INTENT_EXTRACTION_PROMPT)
-        # Try to find JSON in the response
+
+        if self.verbose:
+            log_event("intent_extraction_raw_response", {"response": response})
+
         try:
             start = response.find('{')
             end = response.rfind('}') + 1
             json_str = response[start:end]
             data = json.loads(json_str)
-            return UserIntent(**data)
+            intent = UserIntent(**data)
+
+            if self.verbose:
+                log_event("intent_extraction_success", {"intent": intent.model_dump()})
+            return intent
         except Exception as e:
-            # Fallback or error
+            if self.verbose:
+                log_event("intent_extraction_failure", {"error": str(e), "response": response})
             raise ValueError(f"Failed to parse intent: {e}\nResponse: {response}")
 
     async def generate_command(self, prompt: str, intent: UserIntent) -> CommandResult:
         context = get_context_for_intents(intent.tool, intent.intents)
 
+        if self.verbose:
+            log_event("command_generation_start", {
+                "tool": intent.tool,
+                "intents": intent.intents,
+                "context_preview": context[:500] + "..." if len(context) > 500 else context
+            })
+
         intent_json = intent.model_dump_json(indent=2)
         full_prompt = COMMAND_GENERATION_PROMPT.format(context=context, intent_json=intent_json)
 
         response = await self.provider.complete(full_prompt)
+
+        if self.verbose:
+            log_event("command_generation_raw_response", {"response": response})
+
         try:
             start = response.find('{')
             end = response.rfind('}') + 1
             json_str = response[start:end]
             data = json.loads(json_str)
-            return CommandResult(**data)
+            result = CommandResult(**data)
+
+            if self.verbose:
+                log_event("command_generation_success", {"result": result.model_dump()})
+            return result
         except Exception as e:
+            if self.verbose:
+                log_event("command_generation_failure", {"error": str(e), "response": response})
             raise ValueError(f"Failed to generate command: {e}\nResponse: {response}")

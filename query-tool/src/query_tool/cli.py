@@ -7,6 +7,7 @@ from .providers import OllamaProvider
 from .engine import QueryEngine
 from .tools import ToolManager
 from .tui import QueryTUI
+from .logger import LOG_FILE
 
 app = typer.Typer()
 console = Console()
@@ -42,7 +43,8 @@ def config():
 @app.command()
 def ask(
     prompt: str = typer.Argument(..., help="English prompt for the command"),
-    yolo: bool = typer.Option(False, "--yolo", "-y", help="Run in YOLO mode (immediate execution)")
+    yolo: bool = typer.Option(False, "--yolo", "-y", help="Run in YOLO mode (immediate execution)"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Show internal reasoning and RAG context")
 ):
     """Convert an English prompt into a Linux CLI command and run it interactively."""
     cfg = load_config()
@@ -54,13 +56,29 @@ def ask(
             return
 
     provider = OllamaProvider(base_url=cfg["ollama_base_url"], model=cfg["model"])
-    engine = QueryEngine(provider)
+    engine = QueryEngine(provider, verbose=verbose)
     tool_manager = ToolManager()
+
+    # Warn about missing tools
+    missing_tools = tool_manager.get_missing_tools()
+    if missing_tools:
+        console.print(f"[yellow]Warning: The following tools are missing: {', '.join(missing_tools)}[/yellow]")
+        console.print("[yellow]The tool will try to fall back to alternatives if possible.[/yellow]\n")
+
+    if verbose:
+        console.print(f"[dim]Logging internals to: {LOG_FILE}[/dim]")
 
     with console.status("[bold green]Analyzing prompt..."):
         try:
             intent = asyncio.run(engine.extract_intent(prompt))
+            if verbose:
+                console.print("\n[bold blue]EXTRACTED INTENT:[/bold blue]")
+                console.print(intent.model_dump())
+
             result = asyncio.run(engine.generate_command(prompt, intent))
+            if verbose:
+                console.print("\n[bold blue]GENERATED COMMAND DETAILS:[/bold blue]")
+                console.print(result.model_dump())
         except Exception as e:
             console.print(f"[red]Error: {e}[/red]")
             return
